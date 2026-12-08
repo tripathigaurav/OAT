@@ -1545,8 +1545,12 @@ body.light-mode .flip-subtext strong { color: #1a5fa8; }
 
 
 
-/* ── Birthday cells ── */
-.day-cell.bday {
+/* ── Birthday cells ──
+   Purple tint only when the day has no status of its own. It used
+   !important on every birthday, which painted over office / auto / leave /
+   holiday colours — a marked birthday (e.g. 13 and 25 Nov) looked unmarked
+   apart from the small ✓. The 🎂 badge still marks the birthday either way. */
+.day-cell.bday:not(.checked):not(.auto-checked):not(.leave):not(.holiday) {
     background: rgba(199, 146, 234, 0.18) !important;
     border: 1.5px solid rgba(199, 146, 234, 0.6) !important;
     box-shadow: 0 0 8px rgba(199, 146, 234, 0.2);
