@@ -179,9 +179,22 @@ echo "     OAT will open automatically in your browser."
 echo "  ======================================================"
 echo ""
 
-# Open OAT in browser to confirm update is working
-# Pass scriptver so the app records the new version and hides the update card
-open "https://tripathigaurav.github.io/OAT/?automark=true&scriptver=$NEW_VERSION"
+# Open the tracker to confirm. NOT ?automark=true: that marked today as a
+# WiFi-verified office day without any network check, so installing at home
+# counted as an office visit. ?installed=true only records the setup (and
+# restores days from the office-day record); the LaunchAgent's RunAtLoad run
+# of the script does the real network check and marks today if you're in.
+RECORD_FILE="$OAT_DIR/office-days.txt"
+if [ ! -f "$RECORD_FILE" ] && [ -f "$OAT_DIR/auto-attendance.log" ]; then
+    grep "Opened attendance tracker" "$OAT_DIR/auto-attendance.log" 2>/dev/null | cut -c2-17 \
+        | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' \
+        | awk '!seen[substr($0,1,10)]++' > "$RECORD_FILE" 2>/dev/null
+fi
+DAYS_PARAM=""
+[ -s "$RECORD_FILE" ] && DAYS_PARAM=$(tail -n 70 "$RECORD_FILE" | tr -d ' :-' | grep -E '^[0-9]{12}$' | paste -sd, -)
+OPEN_URL="$GITHUB_BASE/?installed=true&scriptver=$NEW_VERSION"
+[ -n "$DAYS_PARAM" ] && OPEN_URL="$OPEN_URL&days=$DAYS_PARAM"
+open "$OPEN_URL"
 echo "  🌐 Opening OAT in browser..."
 echo ""
 

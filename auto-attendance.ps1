@@ -17,7 +17,7 @@
 # ============================================================
 
 # --- Configuration ---
-$SCRIPT_VERSION = "2.6"
+$SCRIPT_VERSION = "2.7"
 $OFFICE_WIFI = "corp"
 $OFFICE_DNS_DOMAIN = "wlan.netapp.com"
 # Adapters whose DNS suffix says nothing about where the laptop physically is.
@@ -28,6 +28,13 @@ $NON_LOCATION_ADAPTERS = 'PANGP|GlobalProtect|AnyConnect|Cisco Secure|Zscaler|Fo
 $TRACKER_URL = "https://tripathigaurav.github.io/OAT/?automark=true&scriptver=$SCRIPT_VERSION"
 $LOG_FILE = "$PSScriptRoot\auto-attendance.log"
 $LOCK_FILE = "$env:TEMP\oat-automark-$(Get-Date -Format 'yyyy-MM-dd').lock"
+# Permanent list of office days, one "yyyy-MM-dd HH:mm" line per day. Never
+# trimmed (a year is ~4 KB). OAT keeps its data only in the browser, so
+# clearing site data erased everything; this file survives that, and the
+# recent entries are sent with every auto-mark so the app can put back any
+# WiFi-verified day it lost (v2.7).
+$RECORD_FILE = "$PSScriptRoot\office-days.txt"
+$RECORD_SEND = 70   # entries sent per open; more than one quarter of office days
 
 # --- Functions ---
 function Write-Log {
@@ -42,6 +49,42 @@ function Write-Log {
             $keep = Get-Content $LOG_FILE -Tail 400
             $keep | Set-Content $LOG_FILE -Encoding utf8
         }
+    } catch { }
+}
+
+# First run of v2.7: start the record from the days the log still remembers.
+function Initialize-Record {
+    if (Test-Path $RECORD_FILE) { return }
+    if (-not (Test-Path $LOG_FILE)) { return }
+    try {
+        $seen = @{}
+        $lines = @()
+        foreach ($l in (Get-Content $LOG_FILE -ErrorAction Stop)) {
+            if ($l -match '^\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):\d{2}\] Opened attendance tracker') {
+                if (-not $seen.ContainsKey($matches[1])) { $seen[$matches[1]] = $true; $lines += "$($matches[1]) $($matches[2])" }
+            }
+        }
+        if ($lines.Count -gt 0) { $lines | Set-Content -Path $RECORD_FILE -Encoding ascii }
+    } catch { }
+}
+
+# Recent record entries as yyyyMMddHHmm,... for the &days= URL parameter
+function Get-RecordDaysParam {
+    try {
+        if (-not (Test-Path $RECORD_FILE)) { return "" }
+        $vals = @(Get-Content $RECORD_FILE -Tail $RECORD_SEND -ErrorAction Stop |
+            ForEach-Object { ("$_" -replace '[-: ]', '') } |
+            Where-Object { $_ -match '^\d{12}$' })
+        return ($vals -join ',')
+    } catch { return "" }
+}
+
+# Add today to the record (once per day)
+function Add-RecordToday {
+    try {
+        $today = Get-Date -Format 'yyyy-MM-dd'
+        if ((Test-Path $RECORD_FILE) -and (Select-String -Path $RECORD_FILE -Pattern "^$today" -Quiet)) { return }
+        Add-Content -Path $RECORD_FILE -Value (Get-Date -Format 'yyyy-MM-dd HH:mm') -Encoding ascii
     } catch { }
 }
 
@@ -427,6 +470,9 @@ if ($args -contains "--dry-run") {
     Write-Host "     Script dir    : $PSScriptRoot"
     Write-Host "     Log file      : $LOG_FILE"
     Write-Host "     Tracker URL   : $TRACKER_URL"
+    $recCount = 0
+    if (Test-Path $RECORD_FILE) { $recCount = @(Get-Content $RECORD_FILE).Count }
+    Write-Host "     Office record : $RECORD_FILE ($recCount days)"
     Write-Host ""
     if ($onOfficeNet -and -not $alreadyMarked -and -not $weekendOvernight) {
         Write-Host "  RESULT: would mark $today and open the tracker." -ForegroundColor Green
@@ -479,9 +525,14 @@ Write-Host "  OAT: office network detected - opening tracker to mark today." -Fo
 # loads the tracker still consumes the day. Closing that gap needs the page to
 # report back (e.g. writing a receipt file the script can look for), which is a
 # bigger change than this fix.
+Initialize-Record
+$openUrl = $TRACKER_URL
+$daysParam = Get-RecordDaysParam
+if ($daysParam) { $openUrl = "$TRACKER_URL&days=$daysParam" }
+
 $opened = $false
 try {
-    Start-Process $TRACKER_URL -ErrorAction Stop
+    Start-Process $openUrl -ErrorAction Stop
     $opened = $true
 } catch {
     Write-Log "Could not open the tracker: $($_.Exception.Message). Leaving today unlocked so the next check retries."
@@ -491,6 +542,7 @@ try {
 if (-not $opened) { exit 0 }
 
 New-Item -Path $LOCK_FILE -ItemType File -Force | Out-Null
+Add-RecordToday
 Write-Log "Opened attendance tracker with auto-mark. Done!"
 
 # Clean up old lock files (older than 2 days)

@@ -144,6 +144,7 @@ OAT/
 | Scheduled Task didn't install → manual mode shown | Normal on some corporate machines. Use **📡 Mark Today** in the app, or mark days on the calendar |
 | Task installed but nothing ever marks | Check the task's path matches where the script actually is:<br>`(Get-ScheduledTask -TaskName OAT-WiFiAttendance).Actions \| Format-List`<br>then `dir "$env:LOCALAPPDATA\OAT"`. Caused by the old `install-win.bat`, now removed — re-run the PowerShell installer |
 | Attendance marked while working from home | Re-run installer (Windows v2.6, Oct 2026). v2.5 could mark from home when the SSID was unreadable (e.g. Location off) and `wlan.netapp.com` was only in the DNS search list, on a VPN adapter, or left over on an unplugged dock adapter |
+| Lost all OAT data after clearing browsing data | OAT stores everything in the browser. **⚙️ Settings → 💾 Backup → Restore from backup** if you saved one (or turned on auto-backup). With script v2.7+ every WiFi-verified day also comes back by itself on your next office visit, from `office-days.txt` next to the script (`~/.oat` on Mac, `%LOCALAPPDATA%\OAT` on Windows) |
 | LaunchAgent blocked on Mac | Scripts must be in `~/.oat/`, not Desktop (OneDrive/iCloud blocks execution) |
 | OAT site didn't open on WiFi connect (Windows) | Re-run installer — previous versions had a task XML encoding bug (fixed in May 2026) |
 

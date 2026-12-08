@@ -4077,3 +4077,42 @@ body.light-mode .leave-action-btn.reset { border-color: rgba(100,116,139,0.3); c
 }
 .chat-choice-copy-again:hover { background: rgba(195,232,141,0.12); }
 body.light-mode .chat-choice-copy-again { color: #047857; border-color: rgba(5,150,105,0.35); }
+
+/* ── Backup section (Settings) ── */
+.backup-group { border-top: 1px solid rgba(130,170,255,0.12); padding-top: 12px; }
+.backup-title { margin: 0 0 4px; font-size: 0.9rem; color: #82aaff; }
+.backup-hint { display: block; margin-bottom: 8px; }
+.backup-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.backup-btn {
+    padding: 6px 12px; border-radius: 8px; font-size: 0.76rem; cursor: pointer;
+    background: rgba(130,170,255,0.08); border: 1px solid rgba(130,170,255,0.3); color: #c8d6e5;
+}
+.backup-btn:hover { background: rgba(130,170,255,0.18); }
+.backup-btn.primary { border-color: rgba(173,219,103,0.45); color: #addb67; background: rgba(173,219,103,0.08); }
+.backup-btn.subtle { background: transparent; border-color: rgba(200,214,229,0.2); color: rgba(200,214,229,0.7); }
+.backup-auto { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); }
+.backup-auto-status { font-size: 0.76rem; color: rgba(200,214,229,0.85); line-height: 1.4; }
+body.light-mode .backup-btn { color: #334155; background: rgba(59,130,246,0.06); border-color: rgba(59,130,246,0.25); }
+body.light-mode .backup-btn.primary { color: #047857; border-color: rgba(5,150,105,0.35); }
+body.light-mode .backup-auto-status { color: #475569; }
+.onboard-restore { margin-top: 14px; font-size: 0.78rem; opacity: 0.8; }
+.onboard-restore a { color: #82aaff; }
+
+/* ── Auto-backup prompt (main page) ── */
+.backup-prompt-slot { max-width: 720px; margin: 14px auto 0; }
+.backup-prompt {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 14px;
+    padding: 10px 16px; border-radius: 12px; font-size: 0.82rem; line-height: 1.45; color: #c8d6e5;
+    background: linear-gradient(135deg, rgba(130,170,255,0.10) 0%, rgba(173,219,103,0.06) 100%);
+    border: 1px solid rgba(130,170,255,0.28); text-align: center;
+}
+.backup-prompt-actions { display: inline-flex; gap: 8px; }
+.backup-prompt-btn {
+    padding: 6px 14px; border-radius: 9px; font-size: 0.78rem; cursor: pointer; white-space: nowrap;
+    background: transparent; border: 1px solid rgba(200,214,229,0.3); color: #c8d6e5;
+}
+.backup-prompt-btn.primary { border-color: rgba(173,219,103,0.5); color: #addb67; background: rgba(173,219,103,0.1); font-weight: 600; }
+.backup-prompt-btn:hover { filter: brightness(1.15); }
+body.light-mode .backup-prompt { color: #334155; background: rgba(59,130,246,0.05); border-color: rgba(59,130,246,0.25); }
+body.light-mode .backup-prompt-btn { color: #334155; border-color: rgba(100,116,139,0.3); }
+body.light-mode .backup-prompt-btn.primary { color: #047857; border-color: rgba(5,150,105,0.4); }

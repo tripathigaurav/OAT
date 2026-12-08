@@ -79,6 +79,7 @@
                     <button class="onboard-btn primary" onclick="onboardYes()">Yes, set it up!</button>
                     <button class="onboard-btn secondary" onclick="onboardSkip()">No thanks, I'll mark manually</button>
                 </div>
+                <p class="onboard-restore">Cleared your browser and lost your data? <a href="#" onclick="pickBackupToRestore(); return false;">♻️ Restore from a backup file</a></p>
             </div>
 
             <!-- Step 2: OS Detection + Setup Options -->
@@ -225,6 +226,8 @@
         </div>
         <div class="target-status" id="targetStatus"></div>
         <div id="newFeatureBannerC" class="nf-banner-slot" style="display:none;"></div>
+        <!-- One-time nudge to turn on auto-backup; also shows when it is paused or a restore is needed -->
+        <div id="backupPromptC" class="backup-prompt-slot" style="display:none;"></div>
         <div class="confetti" id="confetti">🎉🎊🥳 TARGET ACHIEVED! 🥳🎊🎉</div>
         <!-- Canvas confetti -->
         <canvas id="confetti-canvas" style="position:fixed;inset:0;pointer-events:none;z-index:9000;display:none;"></canvas>
@@ -391,6 +394,21 @@
                 <button class="clear-log-btn" onclick="clearAutoMarkLog()" title="Clear activity log">🗑 Clear Log</button>
             </label>
             <div class="auto-mark-log" id="autoMarkLog" style="display:none;">No auto-marks yet.</div>
+        </div>
+        <div class="settings-group backup-group">
+            <h4 class="backup-title">💾 Backup</h4>
+            <p class="settings-toggle-hint backup-hint">OAT keeps your data only in this browser — clearing browsing data erases it. Keep a backup.</p>
+            <div class="backup-row">
+                <button class="backup-btn" onclick="exportBackup()" title="Download all your OAT data as a file">⬇️ Export backup</button>
+                <button class="backup-btn" onclick="pickBackupToRestore()" title="Add back anything missing from a backup file — nothing is removed">♻️ Restore from backup…</button>
+            </div>
+            <div class="backup-auto">
+                <div class="backup-auto-status" id="autoBackupStatus">Checking auto-backup…</div>
+                <div class="backup-row">
+                    <button class="backup-btn primary" id="autoBackupBtn" onclick="autoBackupButton()" style="display:none">💾 Turn on auto-backup</button>
+                    <button class="backup-btn subtle" id="autoBackupOffBtn" onclick="turnOffAutoBackup()" style="display:none">Turn off</button>
+                </div>
+            </div>
         </div>
         <div class="setup-instructions">
             <h4>📋 Auto-Mark Setup</h4>
@@ -733,6 +751,8 @@
             </div>
         </div>
     </div>
+    <!-- Shared by Settings → Restore and the onboarding restore link; kept outside any panel so it can always be opened -->
+    <input type="file" id="backupFileInput" accept=".json,application/json" style="display:none" onchange="onBackupFileChosen(this)" />
 </body>
 </html>
 

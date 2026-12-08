@@ -15,7 +15,7 @@ Write-Host "  ======================================================" -Foregroun
 Write-Host ""
 
 # --- Configuration ---
-$SCRIPT_VERSION = "2.6"
+$SCRIPT_VERSION = "2.7"
 $GITHUB_BASE = "https://tripathigaurav.github.io/OAT"
 # Install to %LOCALAPPDATA%\OAT (local path) - NOT Desktop which may be
 # synced to OneDrive. Windows blocks scheduled tasks from cloud-synced dirs.
@@ -374,8 +374,29 @@ Write-Host "  Tracker: $GITHUB_BASE" -ForegroundColor Cyan
 Write-Host "  ======================================================" -ForegroundColor Green
 Write-Host ""
 
-# Open the tracker
-$trackerUrl = "$GITHUB_BASE/?automark=true" + "&scriptver=$SCRIPT_VERSION"
-Start-Process $trackerUrl
+# Open the tracker. NOT ?automark=true: that marked today as a WiFi-verified
+# office day without any network check, so installing at home counted as an
+# office visit. Instead run the installed script once - it does the real
+# network check and opens the tracker with auto-mark only if you're in the
+# office - and otherwise open ?installed=true, which records the setup and
+# restores days from the office-day record without marking today.
+$lockToday = "$env:TEMP\oat-automark-$(Get-Date -Format 'yyyy-MM-dd').lock"
+$hadLock = Test-Path $lockToday
+try {
+    Start-Process powershell -ArgumentList "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$OAT_DIR\$PS_SCRIPT`"" -WindowStyle Hidden -Wait
+} catch { }
+$scriptOpened = (-not $hadLock) -and (Test-Path $lockToday)
+if (-not $scriptOpened) {
+    $recordFile = "$OAT_DIR\office-days.txt"
+    $daysParam = ""
+    try {
+        if (Test-Path $recordFile) {
+            $daysParam = (@(Get-Content $recordFile -Tail 70 | ForEach-Object { ("$_" -replace '[-: ]', '') } | Where-Object { $_ -match '^\d{12}$' }) -join ',')
+        }
+    } catch { }
+    $trackerUrl = "$GITHUB_BASE/?installed=true" + "&scriptver=$SCRIPT_VERSION"
+    if ($daysParam) { $trackerUrl += "&days=$daysParam" }
+    Start-Process $trackerUrl
+}
 Write-Host "  Opening tracker in browser..."
 Write-Host ""

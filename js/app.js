@@ -438,6 +438,81 @@ function autoMarkToday() {
     renderCalendars();
 }
 
+// ── Refill from the script's permanent record ────────────────────
+// OAT's data lives only in the browser, so clearing site data erased it all.
+// Since script v2.7 the Mac/Windows script keeps office-days.txt next to itself
+// (never trimmed) and sends recent entries with each auto-mark as
+// &days=YYYYMMDDHHMM,... . Any of those days missing here is put back as a
+// WiFi-verified day — so after a wipe the next office visit restores every
+// auto-marked day with no action from the user.
+//
+// The same rules as a live auto-mark apply, so a refill can't add a day the
+// app would have refused: off-days only if allowed, never an off-day run
+// before 05:00 (laptop left docked), never today/future (today is marked the
+// normal way), never over leave, never a day the user deliberately unmarked
+// (oatRemovedAutoDays), and nothing at all while auto-mark is paused.
+const MAX_RECORD_DAYS = 120;
+
+function quarterKeyOf(dateStr) {
+    const d = new Date(dateStr + 'T00:00:00');
+    for (const [k, q] of Object.entries(QUARTERS)) {
+        if (d >= q.start && d <= q.end) return k;
+    }
+    return null;
+}
+
+function parseRecordDays(param) {
+    if (!param) return [];
+    const out = [];
+    for (const tok of String(param).split(',').slice(0, MAX_RECORD_DAYS)) {
+        const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(tok.trim());
+        if (!m) continue;
+        const date = `${m[1]}-${m[2]}-${m[3]}`;
+        const check = new Date(date + 'T00:00:00');
+        if (isNaN(check) || formatDate(check.getFullYear(), check.getMonth(), check.getDate()) !== date) continue;
+        out.push({ date, hour: parseInt(m[4], 10) });
+    }
+    return out;
+}
+
+function restoreFromScriptRecord(param) {
+    if (settings.autoMarkEnabled === false) return 0;
+    const entries = parseRecordDays(param);
+    if (entries.length === 0) return 0;
+    const today = getTodayStr();
+    const removed = readJSON('oatRemovedAutoDays', {});
+    const maps = {};   // quarter -> { office, auto, leave }
+    const load = qk => maps[qk] || (maps[qk] = {
+        office: readJSON('officeDays_' + qk, {}),
+        auto:   readJSON('autoMarkedDays_' + qk, {}),
+        leave:  readJSON('leaveDays_' + qk, {}),
+    });
+    const restored = [];
+    for (const { date, hour } of entries) {
+        if (date >= today || removed[date]) continue;
+        const qk = quarterKeyOf(date);
+        if (!qk) continue;
+        const dow = new Date(date + 'T00:00:00').getDay();
+        const off = dow === 0 || dow === 6 || QUARTERS[qk].holidays.some(h => h.date === date);
+        if (off && (!offDaysAllowed() || hour < 5)) continue;
+        const m = load(qk);
+        if (m.office[date] || m.leave[date]) continue;
+        m.office[date] = true;
+        m.auto[date] = true;
+        restored.push(date);
+    }
+    if (restored.length === 0) return 0;
+    for (const [qk, m] of Object.entries(maps)) {
+        localStorage.setItem('officeDays_' + qk, JSON.stringify(m.office));
+        localStorage.setItem('autoMarkedDays_' + qk, JSON.stringify(m.auto));
+    }
+    reloadState();
+    autoMarkLog.unshift(`${new Date().toLocaleString()} — Restored ${restored.length} WiFi-verified day(s) from the laptop's record: ${restored.sort().join(', ')}`);
+    if (autoMarkLog.length > 120) autoMarkLog.pop();
+    localStorage.setItem('autoMarkLog', JSON.stringify(autoMarkLog));
+    return restored.length;
+}
+
 // The pending auto-dismiss for the notification bar. Each new message must
 // cancel the previous timer: otherwise an earlier message's 8-second timer
 // fired early and hid the NEWER message — e.g. a Mark Today confirmation could
@@ -671,8 +746,14 @@ function copyUninstallCommand() {
 }
 
 function wipeOATBrowserData() {
-    const ok = confirm('Delete all OAT data from this browser?\n\nThis will remove attendance marks, logs, settings, and onboarding state.');
+    const ok = confirm('Delete all OAT data from this browser?\n\nThis will remove attendance marks, logs, settings, and onboarding state.\n\n' +
+        'Note: WiFi-verified days come back from your laptop\'s record on the next office visit unless you also uninstall the script, ' +
+        'and any backup file you saved is left untouched.');
     if (!ok) return;
+    localStorage.removeItem('oatRemovedAutoDays');
+    localStorage.removeItem('oatBackupLastSaved');
+    localStorage.removeItem('oatBackupPromptDismissed');
+    idbDel('backupHandle').catch(() => { /* no IndexedDB */ });
 
     // Legacy (pre multi-quarter) keys
     localStorage.removeItem('officeDays');
@@ -708,6 +789,358 @@ function wipeOATBrowserData() {
 
     alert('OAT browser data deleted. The page will reload now.');
     window.location.href = window.location.pathname + '?newuser=true';
+}
+
+// ── Backup: export, restore, auto-backup file ────────────────────
+// Everything OAT knows lives in this browser's localStorage, which "Clear
+// browsing data → cookies and site data" deletes with no undo. A backup is a
+// plain JSON file of those keys. Restoring MERGES — it only adds what is
+// missing and never removes anything — so restoring an older file after the
+// script has already refilled some days can't lose either.
+const BACKUP_KEY_RE = /^(officeDays|autoMarkedDays|leaveDays)_Q\d$|^autoMarkLog$|^oat/;
+const BACKUP_SKIP_RE = /^oatBdaySeen_|^oatBackupLastSaved$|^oatCurrentQuarter$/;
+const DAY_MAP_RE = /^(officeDays|autoMarkedDays|leaveDays)_(Q\d)$/;
+
+function collectBackupData() {
+    const data = {};
+    for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && BACKUP_KEY_RE.test(k) && !BACKUP_SKIP_RE.test(k)) data[k] = localStorage.getItem(k);
+    }
+    return data;
+}
+
+function countOfficeDays(data) {
+    let n = 0;
+    for (const k of Object.keys(data)) {
+        if (/^officeDays_Q\d$/.test(k)) {
+            try { n += Object.keys(JSON.parse(data[k]) || {}).length; } catch (e) { /* skip */ }
+        }
+    }
+    return n;
+}
+
+function buildBackup() {
+    const data = collectBackupData();
+    const sortedData = {};
+    Object.keys(data).sort().forEach(k => { sortedData[k] = data[k]; });
+    return { app: 'OAT', backupVersion: 1, savedAt: new Date().toISOString(),
+             officeDays: countOfficeDays(sortedData), data: sortedData };
+}
+
+function exportBackup() {
+    const json = JSON.stringify(buildBackup(), null, 1);
+    const blob = new Blob([json], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `oat-backup-${getTodayStr()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    showNotification('💾 Backup downloaded. Keep it somewhere safe, e.g. OneDrive.', 'success');
+}
+
+// Parse and validate a backup file's text. Returns { data, savedAt } or throws.
+function parseBackup(text) {
+    let b;
+    try { b = JSON.parse(text); } catch (e) { throw new Error('This file is not valid JSON.'); }
+    if (!b || b.app !== 'OAT' || typeof b.data !== 'object' || b.data === null || Array.isArray(b.data)) {
+        throw new Error('This is not an OAT backup file.');
+    }
+    const data = {};
+    for (const [k, v] of Object.entries(b.data)) {
+        if (typeof v === 'string' && BACKUP_KEY_RE.test(k) && !BACKUP_SKIP_RE.test(k)) data[k] = v;
+    }
+    return { data, savedAt: b.savedAt || null };
+}
+
+// Merge a backup into localStorage. Adds only; returns counts of what was added.
+function mergeBackup(data) {
+    const added = { office: 0, leave: 0, other: 0 };
+    const parse = (s, fb) => { try { const v = JSON.parse(s); return (v && typeof v === 'object') ? v : fb; } catch (e) { return fb; } };
+    const quarters = new Set();
+    for (const [k, v] of Object.entries(data)) {
+        const m = DAY_MAP_RE.exec(k);
+        if (m) {
+            const local = readJSON(k, {});
+            const incoming = parse(v, {});
+            for (const d of Object.keys(incoming)) {
+                if (incoming[d] && !local[d]) {
+                    local[d] = true;
+                    if (m[1] === 'officeDays') added.office++;
+                    if (m[1] === 'leaveDays') added.leave++;
+                }
+            }
+            localStorage.setItem(k, JSON.stringify(local));
+            quarters.add(m[2]);
+        } else if (k === 'autoMarkLog' || k === 'oatRemovedAutoDays') {
+            if (k === 'autoMarkLog') {
+                const local = readJSON(k, []);
+                const merged = local.concat(parse(v, []).filter(e => local.indexOf(e) === -1)).slice(0, 120);
+                localStorage.setItem(k, JSON.stringify(merged));
+            } else {
+                localStorage.setItem(k, JSON.stringify(Object.assign({}, parse(v, {}), readJSON(k, {}))));
+            }
+        } else if (localStorage.getItem(k) === null) {
+            localStorage.setItem(k, v);   // settings, name, onboarding, script info: only if missing
+            added.other++;
+        }
+    }
+    // Keep each quarter consistent: an office day beats leave on the same date,
+    // and an auto flag only stands on an office day.
+    quarters.forEach(qk => {
+        const office = readJSON('officeDays_' + qk, {}), auto = readJSON('autoMarkedDays_' + qk, {}), leave = readJSON('leaveDays_' + qk, {});
+        Object.keys(leave).forEach(d => { if (office[d]) delete leave[d]; });
+        Object.keys(auto).forEach(d => { if (!office[d]) delete auto[d]; });
+        localStorage.setItem('leaveDays_' + qk, JSON.stringify(leave));
+        localStorage.setItem('autoMarkedDays_' + qk, JSON.stringify(auto));
+    });
+    return added;
+}
+
+function applyRestoredState() {
+    reloadState();
+    settings = readJSON('oatSettings', Object.assign({}, DEFAULT_SETTINGS));
+    settings.wifiSSID = OFFICE_WIFI_SSID;
+    syncSettingsCheckboxes();
+    initTheme();
+    showUserGreeting();
+    renderCalendars();
+    if (localStorage.getItem('oatOnboarded')) {
+        const ob = document.getElementById('onboardOverlay');
+        if (ob) ob.style.display = 'none';
+        stopSetupVerificationListener();
+    }
+}
+
+function restoreBackupText(text) {
+    let parsed;
+    try { parsed = parseBackup(text); } catch (e) { showNotification('⚠️ ' + e.message, 'info'); return null; }
+    const when = parsed.savedAt ? new Date(parsed.savedAt).toLocaleString() : 'an unknown date';
+    const n = countOfficeDays(parsed.data);
+    if (!confirm(`Restore from the backup saved ${when} (${n} office day${n === 1 ? '' : 's'})?\n\nThis only ADDS missing days and settings — nothing you have now is removed.`)) return null;
+    const added = mergeBackup(parsed.data);
+    applyRestoredState();
+    showNotification(`♻️ Restored from backup: +${added.office} office day${added.office === 1 ? '' : 's'}, +${added.leave} leave day${added.leave === 1 ? '' : 's'}.`, 'success');
+    return added;
+}
+
+function pickBackupToRestore() {
+    const input = document.getElementById('backupFileInput');
+    if (input) { input.value = ''; input.click(); }
+}
+
+function onBackupFileChosen(input) {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    if (f.size > 2 * 1024 * 1024) { showNotification('⚠️ That file is too large to be an OAT backup.', 'info'); return; }
+    const r = new FileReader();
+    r.onload = () => restoreBackupText(String(r.result));
+    r.readAsText(f);
+}
+
+// ── Auto-backup to a file (Chrome / Edge: File System Access API) ──
+// The user picks a file once (ideally in OneDrive); OAT rewrites it after every
+// change. The file handle is kept in IndexedDB — which a browser wipe also
+// clears, but the FILE survives, and Restore reads it back.
+let _backupHandle = null;
+let _backupState = 'checking';     // checking | off | on | paused | guard | unsupported
+let _backupLastJSON = '';
+
+function autoBackupSupported() { return typeof window.showSaveFilePicker === 'function'; }
+
+function idbOpen() {
+    return new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error('no IndexedDB')); return; }
+        const req = indexedDB.open('oat', 1);
+        req.onupgradeneeded = () => req.result.createObjectStore('kv');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+function idbGet(key) {
+    return idbOpen().then(db => new Promise((res, rej) => {
+        const r = db.transaction('kv').objectStore('kv').get(key);
+        r.onsuccess = () => { db.close(); res(r.result); }; r.onerror = () => { db.close(); rej(r.error); };
+    }));
+}
+function idbSet(key, val) {
+    return idbOpen().then(db => new Promise((res, rej) => {
+        const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(val, key);
+        t.oncomplete = () => { db.close(); res(); }; t.onerror = () => { db.close(); rej(t.error); };
+    }));
+}
+function idbDel(key) {
+    return idbOpen().then(db => new Promise((res, rej) => {
+        const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').delete(key);
+        t.oncomplete = () => { db.close(); res(); }; t.onerror = () => { db.close(); rej(t.error); };
+    }));
+}
+
+function setBackupState(s, detail) {
+    _backupState = s;
+    const el = document.getElementById('autoBackupStatus');
+    const btn = document.getElementById('autoBackupBtn');
+    const off = document.getElementById('autoBackupOffBtn');
+    if (!el || !btn) { renderBackupPrompt(); return; }
+    const last = localStorage.getItem('oatBackupLastSaved');
+    const lastTxt = last ? ` · last saved ${new Date(last).toLocaleString()}` : '';
+    const name = _backupHandle && _backupHandle.name ? ` to <strong>${escapeAttr(_backupHandle.name)}</strong>` : '';
+    const msg = {
+        checking: 'Checking auto-backup…',
+        unsupported: 'Auto-backup needs Chrome or Edge. Use Export backup instead.',
+        off:     'Off. Turn it on to keep a copy that survives clearing your browser.',
+        on:      `✅ On — saving${name}${lastTxt}`,
+        paused:  `⏸️ Paused — the browser needs your OK to keep writing${name}. Click Resume and choose “Allow on every visit” so it doesn't ask again.`,
+        guard:   `⚠️ Paused — this browser's OAT data looks empty, so the backup${name} was NOT overwritten. Restore from it first.`,
+    }[s];
+    el.innerHTML = msg + (detail ? ' ' + escapeAttr(detail) : '');
+    btn.style.display = (s === 'unsupported' || s === 'on' || s === 'checking') ? 'none' : '';
+    btn.textContent = s === 'off' ? '💾 Turn on auto-backup' : s === 'guard' ? '♻️ Restore from this backup' : '▶️ Resume auto-backup';
+    if (off) off.style.display = (s === 'on' || s === 'paused' || s === 'guard') ? '' : 'none';
+    renderBackupPrompt();
+}
+
+// ── Auto-backup prompt ──
+// A website can't start writing a file by itself: the person has to pick it
+// once. So the main page asks, once, in Chrome/Edge — only after onboarding
+// and once there is data worth keeping. "Not now" hides it for 30 days. The
+// same slot shows the two states that need a click: paused (browser wants
+// permission again) and guard (backup has data this browser lost).
+const BACKUP_PROMPT_SNOOZE_DAYS = 30;
+
+function renderBackupPrompt() {
+    const el = document.getElementById('backupPromptC');
+    if (!el) return;
+    const hide = () => { el.style.display = 'none'; el.innerHTML = ''; };
+    if (!localStorage.getItem('oatOnboarded')) return hide();
+    let html = '';
+    if (_backupState === 'guard') {
+        html = `<span>⚠️ This browser's OAT data looks empty, but your backup file still has it.</span>
+                <button class="backup-prompt-btn primary" onclick="autoBackupButton()">♻️ Restore from backup</button>`;
+    } else if (_backupState === 'paused') {
+        html = `<span>⏸️ Auto-backup is paused — the browser needs your OK to keep saving. Click Resume and choose <strong>“Allow on every visit”</strong> so it doesn't ask again.</span>
+                <button class="backup-prompt-btn primary" onclick="autoBackupButton()">▶️ Resume</button>`;
+    } else if (_backupState === 'off') {
+        const snoozed = localStorage.getItem('oatBackupPromptDismissed');
+        if (snoozed && (Date.now() - new Date(snoozed).getTime()) < BACKUP_PROMPT_SNOOZE_DAYS * 86400000) return hide();
+        if (countOfficeDays(collectBackupData()) === 0) return hide();   // nothing to protect yet
+        html = `<span>💾 <strong>Protect your attendance data.</strong> OAT keeps it only in this browser, so clearing browsing data erases it. Save an automatic backup file — a OneDrive folder is ideal.</span>
+                <span class="backup-prompt-actions">
+                    <button class="backup-prompt-btn primary" onclick="autoBackupButton()">💾 Turn on auto-backup</button>
+                    <button class="backup-prompt-btn" onclick="dismissBackupPrompt()">Not now</button>
+                </span>`;
+    } else {
+        return hide();
+    }
+    el.innerHTML = `<div class="backup-prompt">${html}</div>`;
+    el.style.display = 'block';
+}
+
+function dismissBackupPrompt() {
+    localStorage.setItem('oatBackupPromptDismissed', new Date().toISOString());
+    renderBackupPrompt();
+}
+
+async function writeAutoBackup(force) {
+    if (!_backupHandle) return false;
+    try {
+        const perm = await _backupHandle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted') { setBackupState('paused'); return false; }
+        const backup = buildBackup();
+        // Never replace a backup that has data with an empty browser — that is
+        // exactly the state right after a wipe, when the file is all that's left.
+        if (!force && backup.officeDays === 0) {
+            const existing = await (await _backupHandle.getFile()).text();
+            let existingDays = 0;
+            try { existingDays = countOfficeDays(parseBackup(existing).data); } catch (e) { existingDays = 0; }
+            if (existingDays > 0) { setBackupState('guard'); return false; }
+        }
+        const compare = JSON.stringify(backup.data);
+        if (!force && compare === _backupLastJSON) { setBackupState('on'); return true; }
+        const w = await _backupHandle.createWritable();
+        await w.write(JSON.stringify(backup, null, 1));
+        await w.close();
+        _backupLastJSON = compare;
+        localStorage.setItem('oatBackupLastSaved', new Date().toISOString());
+        setBackupState('on');
+        return true;
+    } catch (e) {
+        if (e && e.name === 'NotFoundError') {
+            // File moved, renamed or deleted (e.g. in OneDrive): forget it.
+            _backupHandle = null;
+            idbDel('backupHandle').catch(() => {});
+            setBackupState('off', '(the backup file was moved or deleted — turn it on again to pick a file)');
+            return false;
+        }
+        setBackupState('paused', '(' + (e && e.message ? e.message : 'write failed') + ')');
+        return false;
+    }
+}
+
+// Called after every repaint (renderCalendars). Writes straight away — the
+// tab the WiFi script opens is often closed within a second or two, and a
+// delayed save was lost with it. Writes run one at a time (a change during a
+// write triggers one more), and a repaint with no data change writes nothing.
+let _backupWriting = null, _backupAgain = false;
+function scheduleAutoBackup() {
+    if (!_backupHandle || _backupState === 'guard') return;
+    if (_backupWriting) { _backupAgain = true; return; }
+    _backupWriting = writeAutoBackup(false).finally(() => {
+        _backupWriting = null;
+        if (_backupAgain) { _backupAgain = false; scheduleAutoBackup(); }
+    });
+}
+
+async function autoBackupButton() {
+    try {
+        if (_backupState === 'off') {
+            _backupHandle = await window.showSaveFilePicker({
+                suggestedName: 'oat-backup.json',
+                types: [{ description: 'OAT backup', accept: { 'application/json': ['.json'] } }],
+            });
+            try { await idbSet('backupHandle', _backupHandle); } catch (e) { /* kept for this visit only */ }
+            // Picking an EXISTING backup is how people reconnect after a wipe —
+            // and writing straight away replaced it with the near-empty browser.
+            // Merge whatever the file holds first (merge only adds), then write.
+            let merged = null;
+            try {
+                const existing = await (await _backupHandle.getFile()).text();
+                if (existing) {
+                    const parsed = parseBackup(existing);
+                    if (countOfficeDays(parsed.data) > 0) { merged = mergeBackup(parsed.data); applyRestoredState(); }
+                }
+            } catch (e) { /* new or non-OAT file: nothing to merge */ }
+            await writeAutoBackup(true);
+            showNotification(merged
+                ? `💾 Auto-backup is on · ♻️ that file already had a backup, so it was merged in first (+${merged.office} office day${merged.office === 1 ? '' : 's'}, +${merged.leave} leave).`
+                : '💾 Auto-backup is on. If the browser later asks to let OAT edit this file, choose “Allow on every visit”.', 'success');
+        } else if (_backupState === 'guard') {
+            const text = await (await _backupHandle.getFile()).text();
+            if (restoreBackupText(text)) { setBackupState('on'); writeAutoBackup(false); }
+        } else {
+            const perm = await _backupHandle.requestPermission({ mode: 'readwrite' });
+            if (perm === 'granted') await writeAutoBackup(false);
+        }
+    } catch (e) {
+        if (e && e.name === 'AbortError') return;   // user closed the picker
+        showNotification('⚠️ Auto-backup: ' + (e && e.message ? e.message : 'could not open the file'), 'info');
+    }
+}
+
+async function turnOffAutoBackup() {
+    _backupHandle = null;
+    try { await idbDel('backupHandle'); } catch (e) { /* ignore */ }
+    setBackupState('off');
+    showNotification('Auto-backup turned off. The backup file itself is left as it is.', 'info');
+}
+
+async function initAutoBackup() {
+    if (!autoBackupSupported()) { setBackupState('unsupported'); return; }
+    try { _backupHandle = (await idbGet('backupHandle')) || null; } catch (e) { _backupHandle = null; }
+    if (!_backupHandle) { setBackupState('off'); return; }
+    await writeAutoBackup(false);
 }
 
 // ── Diagnostic Panel ─────────────────────────────────────
@@ -898,6 +1331,10 @@ function toggleDay(dateStr) {
                 localStorage.setItem(qKey('officeDays'), JSON.stringify(checkedDays));
                 localStorage.setItem(qKey('autoMarkedDays'), JSON.stringify(autoMarkedDays));
                 if (wasAuto) {
+                    // Remember it, so the script's record can't put it back
+                    const removedAuto = readJSON('oatRemovedAutoDays', {});
+                    removedAuto[dateStr] = true;
+                    localStorage.setItem('oatRemovedAutoDays', JSON.stringify(removedAuto));
                     const logEntry = `${new Date().toLocaleString()} — Removed auto-mark for ${dateStr} (manual override)`;
                     autoMarkLog.unshift(logEntry);
                     if (autoMarkLog.length > 120) autoMarkLog.pop();
@@ -1250,6 +1687,10 @@ function renderCalendars() {
     // Marks change the "auto-tracking may have stopped" check, so refresh the
     // badge on every repaint rather than only at page load.
     updateSetupStatus();
+    // Every data change ends in a repaint, so this is the one place that keeps
+    // the auto-backup file current (debounced; skipped when nothing changed).
+    scheduleAutoBackup();
+    renderBackupPrompt();   // first office day makes the backup prompt worth showing
 }
 
 // ── Trends Panel ──────────────────────────────────────────
@@ -1897,6 +2338,7 @@ window.addEventListener('pageshow', function (e) {
 // Initialize on DOM ready
 document.addEventListener('DOMContentLoaded', () => {
     checkDayRollover();   // records today as the day this page was loaded
+    initAutoBackup();     // async; reconnects to a backup file picked earlier
     initTheme();
     renderStaticFacts();
     updateQuarterBadge();
@@ -1968,13 +2410,39 @@ document.addEventListener('DOMContentLoaded', () => {
             switchQuarter(todaysQuarter);
         }
 
+        // Put back any earlier WiFi-verified days the browser lost (script
+        // v2.7+ sends its permanent record). Done before today's mark so the
+        // calendar repaints once with everything.
+        const restoredCount = restoreFromScriptRecord(urlParams.get('days'));
         if (settings.autoMarkEnabled !== false) {
             autoMarkToday();
+        }
+        if (restoredCount > 0) {
+            renderCalendars();
+            showNotification(`♻️ Restored ${restoredCount} WiFi-verified office day${restoredCount > 1 ? 's' : ''} from your laptop's record.`, 'success');
         }
         // If auto-mark is disabled, page still opens (by design) — just don't mark
         // Clean up URL (remove ?automark=true) without reload
         const cleanUrl = window.location.pathname;
         window.history.replaceState({}, document.title, cleanUrl);
+    }
+
+    // Opened by an installer (v2.7+). Installers used to open ?automark=true
+    // without any network check, so installing at home marked that day as a
+    // WiFi-verified office day. Now an install only records that the script is
+    // set up (and restores days from its record); today is marked solely by
+    // the script's own network check.
+    if (urlParams.get('installed') === 'true' && urlParams.get('automark') !== 'true') {
+        localStorage.setItem('oatScriptActive', new Date().toISOString());
+        localStorage.setItem('oatScriptVersion', urlParams.get('scriptver') || 'legacy');
+        const reminderCard = document.getElementById('settingsSetupReminder');
+        if (reminderCard) reminderCard.style.display = 'none';
+        const restoredCount = restoreFromScriptRecord(urlParams.get('days'));
+        renderCalendars();
+        showNotification(restoredCount > 0
+            ? `✅ Script installed · ♻️ restored ${restoredCount} WiFi-verified office day${restoredCount > 1 ? 's' : ''} from your laptop's record.`
+            : '✅ Script installed. Today is marked automatically whenever you\'re on office WiFi.', 'success');
+        window.history.replaceState({}, document.title, window.location.pathname);
     }
 
     // Show onboarding for first-time visitors (or ?newuser=true for demo)
@@ -2457,6 +2925,7 @@ function onboardDoneActive() {
     document.getElementById('onboardOverlay').style.display = 'none';
     stopSetupVerificationListener();
     updateSetupStatus();
+    renderBackupPrompt();
     const greeting = name ? `${name}, ` : '';
     showNotification(`\u2705 ${greeting}your auto-tracking is active and working!`, 'success');
 }
@@ -2494,6 +2963,7 @@ function onboardSkip() {
     localStorage.setItem('oatOnboarded', 'skipped');
     document.getElementById('onboardOverlay').style.display = 'none';
     stopSetupVerificationListener();
+    renderBackupPrompt();
 }
 
 function onboardYes() {
@@ -2615,6 +3085,7 @@ function onboardDone() {
     document.getElementById('onboardOverlay').style.display = 'none';
     stopSetupVerificationListener();
     showUserGreeting();
+    renderBackupPrompt();
     const name = localStorage.getItem('oatUserName');
     const greeting = name ? `Welcome ${name}! ` : '';
     showNotification(`\uD83C\uDF89 ${greeting}Setup complete! Your attendance will auto-track when you connect to office WiFi.`, 'success');

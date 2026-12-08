@@ -14,17 +14,48 @@
 # ============================================================
 
 # --- Configuration ---
-SCRIPT_VERSION="2.5"
+SCRIPT_VERSION="2.7"
 OFFICE_WIFI="corp"
 OFFICE_DNS_DOMAIN="wlan.netapp.com"
 TRACKER_URL="https://tripathigaurav.github.io/OAT/?automark=true&scriptver=$SCRIPT_VERSION"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LOG_FILE="$SCRIPT_DIR/auto-attendance.log"
 LOCK_FILE="/tmp/oat-automark-$(date +%Y-%m-%d).lock"
+# Permanent list of office days, one "YYYY-MM-DD HH:MM" line per day. Never
+# trimmed (a year is ~4 KB). OAT keeps its data only in the browser, so
+# clearing site data erased everything; this file survives that, and the
+# recent entries are sent with every auto-mark so the app can put back any
+# WiFi-verified day it lost (v2.7).
+RECORD_FILE="$SCRIPT_DIR/office-days.txt"
+RECORD_SEND=70   # entries sent per open; more than one quarter of office days
 
 # --- Functions ---
 log_msg() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
+}
+
+# First run of v2.7: start the record from the days the log still remembers
+# (the log is trimmed, so this is only the last few days — better than none).
+seed_record() {
+    [ -f "$RECORD_FILE" ] && return
+    [ -f "$LOG_FILE" ] || return
+    grep "Opened attendance tracker" "$LOG_FILE" 2>/dev/null | cut -c2-17 \
+        | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' \
+        | awk '!seen[substr($0,1,10)]++' > "$RECORD_FILE" 2>/dev/null
+}
+
+# Recent record entries as YYYYMMDDHHMM,... for the &days= URL parameter
+record_days_param() {
+    [ -s "$RECORD_FILE" ] || return
+    tail -n "$RECORD_SEND" "$RECORD_FILE" | tr -d ' :-' | grep -E '^[0-9]{12}$' | paste -sd, -
+}
+
+# Add today to the record (once per day)
+record_today() {
+    local today
+    today=$(date +%Y-%m-%d)
+    grep -q "^$today" "$RECORD_FILE" 2>/dev/null && return
+    date '+%Y-%m-%d %H:%M' >> "$RECORD_FILE" 2>/dev/null
 }
 
 get_wifi_ssid() {
@@ -238,6 +269,7 @@ if [ "$1" = "--dry-run" ]; then
     echo ""
     echo "  Paths"
     echo "     Lock file      : $LOCK_FILE"
+    echo "     Office record  : $RECORD_FILE ($( [ -f "$RECORD_FILE" ] && wc -l < "$RECORD_FILE" | tr -d ' ' || echo 0) days)"
     echo "     Log file       : $LOG_FILE"
     echo "     Tracker URL    : $TRACKER_URL"
     echo ""
@@ -281,8 +313,14 @@ log_msg "✅ Connected to office WiFi '$OFFICE_WIFI'. Triggering auto-mark..."
 #
 # Caveat: this proves the browser was LAUNCHED, not that the page finished
 # marking — the page owns that step.
-if open "$TRACKER_URL" 2>/dev/null; then
+seed_record
+DAYS_PARAM=$(record_days_param)
+OPEN_URL="$TRACKER_URL"
+[ -n "$DAYS_PARAM" ] && OPEN_URL="$TRACKER_URL&days=$DAYS_PARAM"
+
+if open "$OPEN_URL" 2>/dev/null; then
     touch "$LOCK_FILE"
+    record_today
     log_msg "✅ Opened attendance tracker with auto-mark. Done!"
 else
     log_msg "Could not open the tracker. Leaving today unlocked so the next check retries."
