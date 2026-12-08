@@ -990,7 +990,7 @@ function setBackupState(s, detail) {
     const msg = {
         checking: 'Checking auto-backup…',
         unsupported: 'Auto-backup needs Chrome or Edge. Use Export backup instead.',
-        off:     'Off. Turn it on to keep a copy that survives clearing your browser.',
+        off:     'Off. Turn it on to keep a copy that survives clearing your browser — save it in OneDrive, in a folder called OAT.',
         on:      `✅ On — saving${name}${lastTxt}`,
         paused:  `⏸️ Paused — the browser needs your OK to keep writing${name}. Click Resume and choose “Allow on every visit” so it doesn't ask again.`,
         guard:   `⚠️ Paused — this browser's OAT data looks empty, so the backup${name} was NOT overwritten. Restore from it first.`,
@@ -1026,7 +1026,7 @@ function renderBackupPrompt() {
         const snoozed = localStorage.getItem('oatBackupPromptDismissed');
         if (snoozed && (Date.now() - new Date(snoozed).getTime()) < BACKUP_PROMPT_SNOOZE_DAYS * 86400000) return hide();
         if (countOfficeDays(collectBackupData()) === 0) return hide();   // nothing to protect yet
-        html = `<span>💾 <strong>Protect your attendance data.</strong> OAT keeps it only in this browser, so clearing browsing data erases it. Save an automatic backup file — a OneDrive folder is ideal.</span>
+        html = `<span>💾 <strong>Protect your attendance data.</strong> OAT keeps it only in this browser, so clearing browsing data erases it. Save an automatic backup file — in the dialog, pick <strong>OneDrive</strong> and make a folder called <strong>OAT</strong>.</span>
                 <span class="backup-prompt-actions">
                     <button class="backup-prompt-btn primary" onclick="autoBackupButton()">💾 Turn on auto-backup</button>
                     <button class="backup-prompt-btn" onclick="dismissBackupPrompt()">Not now</button>
@@ -1096,7 +1096,11 @@ function scheduleAutoBackup() {
 async function autoBackupButton() {
     try {
         if (_backupState === 'off') {
+            // id: Chrome remembers the folder chosen for OAT backups and opens
+            // there next time; startIn only applies the very first time.
             _backupHandle = await window.showSaveFilePicker({
+                id: 'oat-backup',
+                startIn: 'documents',
                 suggestedName: 'oat-backup.json',
                 types: [{ description: 'OAT backup', accept: { 'application/json': ['.json'] } }],
             });

@@ -9,3 +9,6 @@ auto-attendance.log
 # scheduled task at a path that did not exist. OneDrive keeps restoring it
 # locally, so never let it be committed back.
 install-win.bat
+
+# Personal OAT backups (auto-backup / Export) — never publish attendance data
+oat-backup*.json
