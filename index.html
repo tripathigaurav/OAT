@@ -292,7 +292,6 @@
     <!-- Top-right action strip (legacy, now in header) -->
     <div class="topright-actions" style="display:none;">
         <span class="setup-status-badge"></span>
-        <button class="theme-btn" onclick="toggleTheme()" title="Toggle theme">🌙</button>
     </div>
 
     <!-- Settings Panel -->
@@ -308,10 +307,6 @@
         <div class="fab-item" onclick="window.open('https://netapp.sharepoint.com/sites/ThriveTogether/SitePages/FAQs.aspx','_blank','noopener')" title="Thrive Together FAQs">
             <div class="fab-dot fab-dot--faq"><span>❓</span></div>
             <span class="fab-label fab-label--faq">TT FAQ</span>
-        </div>
-        <div class="fab-item" onclick="toggleTheme()" title="Toggle theme" style="display:none;">
-            <div class="fab-dot fab-dot--theme" id="themeBtn"><span>🌙</span></div>
-            <span class="fab-label fab-label--theme">Theme</span>
         </div>
         <div class="fab-item" onclick="toggleInfoMini()" title="What this tracker does">
             <div class="fab-dot fab-dot--info"><span>ℹ️</span></div>
@@ -407,6 +402,7 @@
                 <div class="backup-auto-status" id="autoBackupStatus">Checking auto-backup…</div>
                 <div class="backup-row">
                     <button class="backup-btn primary" id="autoBackupBtn" onclick="autoBackupButton()" style="display:none">💾 Turn on auto-backup</button>
+                    <button class="backup-btn subtle" id="autoBackupKeepBtn" onclick="keepBrowserDataOverBackup()" style="display:none">Keep this browser's data</button>
                     <button class="backup-btn subtle" id="autoBackupOffBtn" onclick="turnOffAutoBackup()" style="display:none">Turn off</button>
                 </div>
             </div>

@@ -4125,3 +4125,9 @@ body.light-mode .backup-prompt-btn.primary { color: #047857; border-color: rgba(
 }
 .backup-paused-chip:hover { background: rgba(236,196,141,0.2); }
 body.light-mode .backup-paused-chip { color: #b45309; border-color: rgba(217,119,6,0.4); }
+
+/* Settings / Info flyouts above the sticky header (z 200). On shorter
+   windows the panel's top reaches the header area, and the header's
+   "Auto-tracking active" badge was drawn over the panel's text. Still
+   below every modal overlay (999+). */
+.settings-panel, .info-mini-panel { z-index: 210; }

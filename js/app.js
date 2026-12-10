@@ -745,7 +745,7 @@ function copyUninstallCommand() {
     });
 }
 
-function wipeOATBrowserData() {
+async function wipeOATBrowserData() {
     const ok = confirm('Delete all OAT data from this browser?\n\nThis will remove attendance marks, logs, settings, and onboarding state.\n\n' +
         'Note: WiFi-verified days come back from your laptop\'s record on the next office visit unless you also uninstall the script, ' +
         'and any backup file you saved is left untouched.');
@@ -754,7 +754,7 @@ function wipeOATBrowserData() {
     localStorage.removeItem('oatBackupLastSaved');
     localStorage.removeItem('oatBackupPromptDismissed');
     localStorage.removeItem('oatBackupLastHash');
-    idbDel('backupHandle').catch(() => { /* no IndexedDB */ });
+    _backupHandle = null;
 
     // Legacy (pre multi-quarter) keys
     localStorage.removeItem('officeDays');
@@ -788,6 +788,10 @@ function wipeOATBrowserData() {
     bdayKeys.forEach(k => localStorage.removeItem(k));
     sessionStorage.removeItem('oatPopupDismissed');
 
+    // Forget the backup file connection, and wait for it before reloading: a
+    // half-finished delete left the handle behind, and the next visit treated
+    // the emptied browser as current. (The file itself is left alone.)
+    try { await idbDel('backupHandle'); } catch (e) { /* no IndexedDB */ }
     alert('OAT browser data deleted. The page will reload now.');
     window.location.href = window.location.pathname + '?newuser=true';
 }
@@ -946,6 +950,21 @@ function onBackupFileChosen(input) {
 // change. The file handle is kept in IndexedDB — which a browser wipe also
 // clears, but the FILE survives, and Restore reads it back.
 let _backupHandle = null;
+const BACKUP_GUARD_MISSING = 3;
+let _backupGuardMissing = 0;
+
+// Office + leave days present in `fileData` but absent from `browserData`.
+function backupDaysMissingFrom(fileData, browserData) {
+    let n = 0;
+    for (const [k, v] of Object.entries(fileData)) {
+        if (!/^(officeDays|leaveDays)_Q\d$/.test(k)) continue;
+        let f = {}, b = {};
+        try { f = JSON.parse(v) || {}; } catch (e) { f = {}; }
+        try { b = JSON.parse(browserData[k] || '{}') || {}; } catch (e) { b = {}; }
+        Object.keys(f).forEach(d => { if (f[d] && !b[d]) n++; });
+    }
+    return n;
+}
 let _backupState = 'checking';     // checking | off | on | paused | guard | unsupported
 let _backupLastJSON = '';
 
@@ -994,12 +1013,14 @@ function setBackupState(s, detail) {
         off:     'Off. Turn it on to keep a copy that survives clearing your browser — save it in OneDrive, in a folder called OAT.',
         on:      `✅ On — saving${name}${lastTxt}`,
         paused:  `⏸️ Paused — the browser needs your OK to keep writing${name}. Click Resume and choose “Allow on every visit” so it doesn't ask again.`,
-        guard:   `⚠️ Paused — this browser's OAT data looks empty, so the backup${name} was NOT overwritten. Restore from it first.`,
+        guard:   `⚠️ Paused — your backup file has ${_backupGuardMissing} day${_backupGuardMissing === 1 ? '' : 's'} this browser doesn't, so it was NOT overwritten. Restore them, or keep this browser's data if you removed them on purpose.`,
     }[s];
     el.innerHTML = msg + (detail ? ' ' + escapeAttr(detail) : '');
     btn.style.display = (s === 'unsupported' || s === 'on' || s === 'checking') ? 'none' : '';
     btn.textContent = s === 'off' ? '💾 Turn on auto-backup' : s === 'guard' ? '♻️ Restore from this backup' : '▶️ Resume auto-backup';
     if (off) off.style.display = (s === 'on' || s === 'paused' || s === 'guard') ? '' : 'none';
+    const keep = document.getElementById('autoBackupKeepBtn');
+    if (keep) keep.style.display = s === 'guard' ? '' : 'none';
     renderBackupPrompt();
 }
 
@@ -1024,8 +1045,11 @@ function renderBackupPrompt() {
     if (!localStorage.getItem('oatOnboarded')) return hide();
     let html = '';
     if (_backupState === 'guard') {
-        html = `<span>⚠️ This browser's OAT data looks empty, but your backup file still has it.</span>
-                <button class="backup-prompt-btn primary" onclick="autoBackupButton()">♻️ Restore from backup</button>`;
+        html = `<span>⚠️ Your backup file has <strong>${_backupGuardMissing} day${_backupGuardMissing === 1 ? '' : 's'}</strong> this browser doesn't — it was not overwritten.</span>
+                <span class="backup-prompt-actions">
+                    <button class="backup-prompt-btn primary" onclick="autoBackupButton()">♻️ Restore them</button>
+                    <button class="backup-prompt-btn" onclick="keepBrowserDataOverBackup()">I removed them on purpose</button>
+                </span>`;
     } else if (_backupState === 'off') {
         const snoozed = localStorage.getItem('oatBackupPromptDismissed');
         if (snoozed && (Date.now() - new Date(snoozed).getTime()) < BACKUP_PROMPT_SNOOZE_DAYS * 86400000) return hide();
@@ -1053,13 +1077,22 @@ async function writeAutoBackup(force) {
         const perm = await _backupHandle.queryPermission({ mode: 'readwrite' });
         if (perm !== 'granted') { setBackupState('paused'); return false; }
         const backup = buildBackup();
-        // Never replace a backup that has data with an empty browser — that is
-        // exactly the state right after a wipe, when the file is all that's left.
-        if (!force && backup.officeDays === 0) {
-            const existing = await (await _backupHandle.getFile()).text();
-            let existingDays = 0;
-            try { existingDays = countOfficeDays(parseBackup(existing).data); } catch (e) { existingDays = 0; }
-            if (existingDays > 0) { setBackupState('guard'); return false; }
+        // Never let a write lose data. If the file holds office/leave days this
+        // browser no longer has, the browser was probably wiped (the script's
+        // record may already have put a few days back, so "empty" alone was
+        // not enough of a test). One or two missing = an ordinary unmark; three
+        // or more, or an empty browser = stop and offer Restore / Keep.
+        if (!force) {
+            let existing = null;
+            try { existing = parseBackup(await (await _backupHandle.getFile()).text()).data; } catch (e) { existing = null; }
+            if (existing) {
+                const missing = backupDaysMissingFrom(existing, backup.data);
+                if (missing >= BACKUP_GUARD_MISSING || (missing > 0 && backup.officeDays === 0)) {
+                    _backupGuardMissing = missing;
+                    setBackupState('guard');
+                    return false;
+                }
+            }
         }
         const compare = JSON.stringify(backup.data);
         if (!force && compare === _backupLastJSON) { setBackupState('on'); return true; }
@@ -1111,6 +1144,9 @@ let _backupSeenHash = null;   // user data as of the previous repaint
 let _backupWriting = null, _backupAgain = false;
 function scheduleAutoBackup() {
     if (!_backupHandle || _backupState === 'guard') return;
+    const nowHash = backupUserDataHash();
+    const changedSinceLastRepaint = _backupSeenHash !== null && nowHash !== _backupSeenHash;
+    _backupSeenHash = nowHash;
     if (_backupState === 'paused') {
         // Chrome only shows its permission popup in response to a click. A
         // repaint caused by the user's own click (marking a day, saving leave)
@@ -1118,11 +1154,8 @@ function scheduleAutoBackup() {
         // change isn't in the file yet. Auto-marks need no ask: the script's
         // record already protects them.
         const clicked = navigator.userActivation ? navigator.userActivation.isActive : false;
-        const now = backupUserDataHash();
-        const changedByThisClick = _backupSeenHash !== null && now !== _backupSeenHash;
-        _backupSeenHash = now;
-        if (!clicked || !changedByThisClick || _backupAskedThisSession) return;
-        if (now === localStorage.getItem('oatBackupLastHash')) return;   // already in the file
+        if (!clicked || !changedSinceLastRepaint || _backupAskedThisSession) return;
+        if (nowHash === localStorage.getItem('oatBackupLastHash')) return;   // already in the file
         _backupAskedThisSession = true;
         _backupHandle.requestPermission({ mode: 'readwrite' })
             .then(p => { if (p === 'granted') writeAutoBackup(false); })
@@ -1159,13 +1192,14 @@ async function autoBackupButton() {
                     if (countOfficeDays(parsed.data) > 0) { merged = mergeBackup(parsed.data); applyRestoredState(); }
                 }
             } catch (e) { /* new or non-OAT file: nothing to merge */ }
-            await writeAutoBackup(true);
+            const ok = await writeAutoBackup(true);
+            if (!ok) { showNotification('⚠️ Auto-backup could not save to that file yet — see ⚙️ Settings → 💾 Backup.', 'info'); return; }
             showNotification(merged
                 ? `💾 Auto-backup is on · ♻️ that file already had a backup, so it was merged in first (+${merged.office} office day${merged.office === 1 ? '' : 's'}, +${merged.leave} leave).`
                 : '💾 Auto-backup is on. If the browser later asks to let OAT edit this file, choose “Allow on every visit”.', 'success');
         } else if (_backupState === 'guard') {
             const text = await (await _backupHandle.getFile()).text();
-            if (restoreBackupText(text)) { setBackupState('on'); writeAutoBackup(false); }
+            if (restoreBackupText(text)) { setBackupState('on'); await writeAutoBackup(false); }
         } else {
             _backupAskedThisSession = true;
             const perm = await _backupHandle.requestPermission({ mode: 'readwrite' });
@@ -1175,6 +1209,19 @@ async function autoBackupButton() {
         if (e && e.name === 'AbortError') return;   // user closed the picker
         showNotification('⚠️ Auto-backup: ' + (e && e.message ? e.message : 'could not open the file'), 'info');
     }
+}
+
+// Guard override: the user removed those days on purpose (e.g. Reset All).
+async function keepBrowserDataOverBackup() {
+    if (!_backupHandle) return;
+    const n = countOfficeDays(collectBackupData());
+    if (!confirm(`Replace the backup file with what this browser has now (${n} office day${n === 1 ? '' : 's'})?\n\nThe ${_backupGuardMissing} day${_backupGuardMissing === 1 ? '' : 's'} only in the backup will be gone from it.`)) return;
+    try {
+        if ((await _backupHandle.queryPermission({ mode: 'readwrite' })) !== 'granted') {
+            if ((await _backupHandle.requestPermission({ mode: 'readwrite' })) !== 'granted') return;
+        }
+    } catch (e) { return; }
+    if (await writeAutoBackup(true)) showNotification('💾 Backup updated to match this browser.', 'success');
 }
 
 async function turnOffAutoBackup() {
@@ -2740,29 +2787,12 @@ function copyIssueReportAgain() {
     }
 }
 
-// ---- Theme Toggle ----
+// ---- Theme ----
+// OAT is dark-only. Older versions had a light/dark toggle (hidden for a while
+// now); anyone who picked light then was still stuck with it, so clear it.
 function initTheme() {
-    const saved = localStorage.getItem('oatTheme');
-    const btn = document.getElementById('themeBtn');
-    const icon = btn && (btn.querySelector('span') || btn);
-    if (saved === 'light') {
-        document.body.classList.add('light-mode');
-        if (icon) icon.textContent = '☀️';
-    } else {
-        if (icon) icon.textContent = '🌙';
-    }
-}
-
-function toggleTheme() {
-    const isLight = document.body.classList.toggle('light-mode');
-    const btn = document.getElementById('themeBtn');
-    const icon = btn && (btn.querySelector('span') || btn);
-    if (icon) icon.textContent = isLight ? '☀️' : '🌙';
-    localStorage.setItem('oatTheme', isLight ? 'light' : 'dark');
-    // The trends chart is canvas-drawn, so it can't restyle itself via CSS —
-    // repaint it with the new theme's palette.
-    const trendsPanel = document.getElementById('trendsPanel');
-    if (trendsPanel && trendsPanel.classList.contains('open')) drawWeeklyChart();
+    document.body.classList.remove('light-mode');
+    localStorage.removeItem('oatTheme');
 }
 
 // ---- Onboarding Flow ----
