@@ -753,6 +753,7 @@ function wipeOATBrowserData() {
     localStorage.removeItem('oatRemovedAutoDays');
     localStorage.removeItem('oatBackupLastSaved');
     localStorage.removeItem('oatBackupPromptDismissed');
+    localStorage.removeItem('oatBackupLastHash');
     idbDel('backupHandle').catch(() => { /* no IndexedDB */ });
 
     // Legacy (pre multi-quarter) keys
@@ -798,7 +799,7 @@ function wipeOATBrowserData() {
 // missing and never removes anything — so restoring an older file after the
 // script has already refilled some days can't lose either.
 const BACKUP_KEY_RE = /^(officeDays|autoMarkedDays|leaveDays)_Q\d$|^autoMarkLog$|^oat/;
-const BACKUP_SKIP_RE = /^oatBdaySeen_|^oatBackupLastSaved$|^oatCurrentQuarter$/;
+const BACKUP_SKIP_RE = /^oatBdaySeen_|^oatBackupLastSaved$|^oatBackupLastHash$|^oatCurrentQuarter$/;
 const DAY_MAP_RE = /^(officeDays|autoMarkedDays|leaveDays)_(Q\d)$/;
 
 function collectBackupData() {
@@ -1011,6 +1012,12 @@ function setBackupState(s, detail) {
 const BACKUP_PROMPT_SNOOZE_DAYS = 30;
 
 function renderBackupPrompt() {
+    // Paused is common (Chrome takes write permission back on restart unless
+    // "Allow on every visit" was chosen), so it gets a small header chip, not
+    // a card that nags on every visit. The OK is asked for only when there is
+    // a hand-made change to save — see scheduleAutoBackup.
+    const chip = document.getElementById('backupPausedChip');
+    if (chip) chip.style.display = (_backupState === 'paused' && localStorage.getItem('oatOnboarded')) ? 'inline-flex' : 'none';
     const el = document.getElementById('backupPromptC');
     if (!el) return;
     const hide = () => { el.style.display = 'none'; el.innerHTML = ''; };
@@ -1019,9 +1026,6 @@ function renderBackupPrompt() {
     if (_backupState === 'guard') {
         html = `<span>⚠️ This browser's OAT data looks empty, but your backup file still has it.</span>
                 <button class="backup-prompt-btn primary" onclick="autoBackupButton()">♻️ Restore from backup</button>`;
-    } else if (_backupState === 'paused') {
-        html = `<span>⏸️ Auto-backup is paused — the browser needs your OK to keep saving. Click Resume and choose <strong>“Allow on every visit”</strong> so it doesn't ask again.</span>
-                <button class="backup-prompt-btn primary" onclick="autoBackupButton()">▶️ Resume</button>`;
     } else if (_backupState === 'off') {
         const snoozed = localStorage.getItem('oatBackupPromptDismissed');
         if (snoozed && (Date.now() - new Date(snoozed).getTime()) < BACKUP_PROMPT_SNOOZE_DAYS * 86400000) return hide();
@@ -1064,6 +1068,7 @@ async function writeAutoBackup(force) {
         await w.close();
         _backupLastJSON = compare;
         localStorage.setItem('oatBackupLastSaved', new Date().toISOString());
+        localStorage.setItem('oatBackupLastHash', backupUserDataHash());
         setBackupState('on');
         return true;
     } catch (e) {
@@ -1083,9 +1088,47 @@ async function writeAutoBackup(force) {
 // tab the WiFi script opens is often closed within a second or two, and a
 // delayed save was lost with it. Writes run one at a time (a change during a
 // write triggers one more), and a repaint with no data change writes nothing.
+// Short fingerprint of the backed-up data (so "is there anything new to save?"
+// survives a reload without reading the file, which also needs permission).
+function backupHash(str) {
+    let h = 5381;
+    for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
+    return h.toString(36) + ':' + str.length;
+}
+
+// What the user edits by hand: days, leave, settings, name. Script bookkeeping
+// (last run, log) is left out so an auto-mark alone never triggers a popup.
+function backupUserDataHash() {
+    const d = collectBackupData(), keep = {};
+    Object.keys(d).sort().forEach(k => {
+        if (DAY_MAP_RE.test(k) || k === 'oatSettings' || k === 'oatUserName' || k === 'oatRemovedAutoDays') keep[k] = d[k];
+    });
+    return backupHash(JSON.stringify(keep));
+}
+
+let _backupAskedThisSession = false;
+let _backupSeenHash = null;   // user data as of the previous repaint
 let _backupWriting = null, _backupAgain = false;
 function scheduleAutoBackup() {
     if (!_backupHandle || _backupState === 'guard') return;
+    if (_backupState === 'paused') {
+        // Chrome only shows its permission popup in response to a click. A
+        // repaint caused by the user's own click (marking a day, saving leave)
+        // carries that click, so ask then — once per session, and only if the
+        // change isn't in the file yet. Auto-marks need no ask: the script's
+        // record already protects them.
+        const clicked = navigator.userActivation ? navigator.userActivation.isActive : false;
+        const now = backupUserDataHash();
+        const changedByThisClick = _backupSeenHash !== null && now !== _backupSeenHash;
+        _backupSeenHash = now;
+        if (!clicked || !changedByThisClick || _backupAskedThisSession) return;
+        if (now === localStorage.getItem('oatBackupLastHash')) return;   // already in the file
+        _backupAskedThisSession = true;
+        _backupHandle.requestPermission({ mode: 'readwrite' })
+            .then(p => { if (p === 'granted') writeAutoBackup(false); })
+            .catch(() => {});
+        return;
+    }
     if (_backupWriting) { _backupAgain = true; return; }
     _backupWriting = writeAutoBackup(false).finally(() => {
         _backupWriting = null;
@@ -1124,6 +1167,7 @@ async function autoBackupButton() {
             const text = await (await _backupHandle.getFile()).text();
             if (restoreBackupText(text)) { setBackupState('on'); writeAutoBackup(false); }
         } else {
+            _backupAskedThisSession = true;
             const perm = await _backupHandle.requestPermission({ mode: 'readwrite' });
             if (perm === 'granted') await writeAutoBackup(false);
         }
@@ -1145,6 +1189,7 @@ async function initAutoBackup() {
     try { _backupHandle = (await idbGet('backupHandle')) || null; } catch (e) { _backupHandle = null; }
     if (!_backupHandle) { setBackupState('off'); return; }
     await writeAutoBackup(false);
+    _backupSeenHash = backupUserDataHash();   // baseline: later changes are compared to this
 }
 
 // ── Diagnostic Panel ─────────────────────────────────────

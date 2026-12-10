@@ -4116,3 +4116,12 @@ body.light-mode .backup-auto-status { color: #475569; }
 body.light-mode .backup-prompt { color: #334155; background: rgba(59,130,246,0.05); border-color: rgba(59,130,246,0.25); }
 body.light-mode .backup-prompt-btn { color: #334155; border-color: rgba(100,116,139,0.3); }
 body.light-mode .backup-prompt-btn.primary { color: #047857; border-color: rgba(5,150,105,0.4); }
+
+/* Small header chip while auto-backup waits for the browser's OK */
+.backup-paused-chip {
+    display: none; align-items: center; margin-left: 6px; padding: 3px 9px; border-radius: 20px;
+    font-size: 0.7rem; font-weight: 600; white-space: nowrap; cursor: pointer;
+    color: #ecc48d; background: rgba(236,196,141,0.1); border: 1px solid rgba(236,196,141,0.35);
+}
+.backup-paused-chip:hover { background: rgba(236,196,141,0.2); }
+body.light-mode .backup-paused-chip { color: #b45309; border-color: rgba(217,119,6,0.4); }
