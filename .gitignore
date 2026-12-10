@@ -12,3 +12,6 @@ install-win.bat
 
 # Personal OAT backups (auto-backup / Export) — never publish attendance data
 oat-backup*.json
+
+# Python packages accidentally downloaded here once; OneDrive keeps restoring them
+*.whl
