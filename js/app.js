@@ -91,7 +91,8 @@ const QUARTERS = {
             { date: '2026-12-29', name: 'Global Shutdown' },
             { date: '2026-12-30', name: 'Global Shutdown' },
             { date: '2026-12-31', name: 'Global Shutdown' },
-            { date: '2027-01-01', name: "New Year's Day" },
+            { date: '2027-01-01', name: 'New Year' },
+            { date: '2027-01-15', name: 'Makar Sankranti' },
             { date: '2027-01-26', name: 'Republic Day' },
         ]
     },
@@ -101,7 +102,12 @@ const QUARTERS = {
         start: new Date(2027, 1, 1),
         end:   new Date(2027, 3, 30),
         target: 39,
-        holidays: []
+        // NetApp India 2027 list, Bangalore
+        holidays: [
+            { date: '2027-03-10', name: 'Id-ul-Fitr' },
+            { date: '2027-03-26', name: 'Good Friday' },
+            { date: '2027-04-07', name: 'Ugadi' },
+        ]
     }
 };
 
